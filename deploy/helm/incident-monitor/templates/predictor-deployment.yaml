@@ -1,0 +1,100 @@
+{{- if .Values.predictor.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "incident-monitor.name" . }}-predictor
+  labels:
+    {{- include "incident-monitor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: predictor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "incident-monitor.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: predictor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "incident-monitor.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: predictor
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: predictor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.source.enabled }}
+          command:
+            - python
+          args:
+            - -m
+            - monitor.predictor
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.predictor.port }}
+              protocol: TCP
+          env:
+            - name: PREDICTOR_PORT
+              value: {{ .Values.predictor.port | quote }}
+            - name: PROMETHEUS_URL
+              value: {{ .Values.predictor.prometheusUrl | quote }}
+            - name: PREDICTOR_INTERVAL_SECONDS
+              value: {{ .Values.predictor.intervalSeconds | quote }}
+            - name: PREDICTION_WINDOW_MINUTES
+              value: {{ .Values.predictor.windowMinutes | quote }}
+            - name: PROMETHEUS_STEP_SECONDS
+              value: {{ .Values.predictor.stepSeconds | quote }}
+            - name: PREDICTION_THRESHOLD_PERCENT
+              value: {{ .Values.predictor.thresholdPercent | quote }}
+            - name: PREDICTION_HORIZON_MINUTES
+              value: {{ .Values.predictor.horizonMinutes | quote }}
+            - name: PREDICTION_MIN_SAMPLES
+              value: {{ .Values.predictor.minSamples | quote }}
+            {{- if .Values.source.enabled }}
+            - name: PYTHONPATH
+              value: /app
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.predictor.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          {{- if .Values.source.enabled }}
+          volumeMounts:
+            - name: monitor-code
+              mountPath: {{ .Values.source.mountPath | quote }}
+              readOnly: true
+      volumes:
+        - name: monitor-code
+          configMap:
+            name: {{ .Values.source.configMapName }}
+            defaultMode: 0444
+          {{- end }}
+{{- end }}

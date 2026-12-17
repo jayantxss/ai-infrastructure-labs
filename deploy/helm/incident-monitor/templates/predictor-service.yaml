@@ -1,0 +1,20 @@
+{{- if .Values.predictor.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "incident-monitor.name" . }}-predictor
+  labels:
+    {{- include "incident-monitor.labels" . | nindent 4 }}
+    app.kubernetes.io/component: predictor
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ include "incident-monitor.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: predictor
+  ports:
+    - name: metrics
+      port: {{ .Values.predictor.port }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,62 @@
+rule_files:
+  - monitoring/ledger-alerts.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{container="payment-ledger",namespace="monitoring",pod="payment-ledger-0"}'
+        values: "95+0x3"
+      - series: 'kube_pod_container_resource_limits{container="payment-ledger",namespace="monitoring",pod="payment-ledger-0",resource="memory",unit="byte"}'
+        values: "100+0x3"
+      - series: 'kubelet_volume_stats_available_bytes{namespace="monitoring",persistentvolumeclaim="payment-ledger-data"}'
+        values: "50+0x3"
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="monitoring",persistentvolumeclaim="payment-ledger-data"}'
+        values: "1000+0x3"
+      - series: 'ai_resource_forecast_active{resource="node_memory"}'
+        values: "1+0x3"
+      - series: 'ai_resource_forecast_active{resource="ledger_memory"}'
+        values: "1+0x3"
+      - series: 'ai_resource_forecast_active{resource="ledger_storage"}'
+        values: "1+0x3"
+      - series: 'ai_resource_forecast_active{resource="node_storage"}'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LedgerContainerMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              container: payment-ledger
+              namespace: monitoring
+              pod: payment-ledger-0
+              severity: warning
+      - eval_time: 2m
+        alertname: LedgerPersistentVolumeHigh
+        exp_alerts:
+          - exp_labels:
+              namespace: monitoring
+              persistentvolumeclaim: payment-ledger-data
+              severity: warning
+      - eval_time: 2m
+        alertname: PredictedNodeMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              resource: node_memory
+              severity: warning
+      - eval_time: 2m
+        alertname: PredictedLedgerMemoryHigh
+        exp_alerts:
+          - exp_labels:
+              resource: ledger_memory
+              severity: warning
+      - eval_time: 2m
+        alertname: PredictedLedgerStorageHigh
+        exp_alerts:
+          - exp_labels:
+              resource: ledger_storage
+              severity: warning
+      - eval_time: 2m
+        alertname: PredictedNodeRootFilesystemHigh
+        exp_alerts:
+          - exp_labels:
+              resource: node_storage
+              severity: warning

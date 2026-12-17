@@ -1,0 +1,68 @@
+replicaCount: 1
+
+image:
+  repository: incident-monitor
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8090
+
+llm:
+  provider: none
+  baseUrl: ""
+  model: lfm3-omni:latest
+  apiKeySecretName: llm-api-key
+  apiKeySecretKey: api-key
+
+notification:
+  enabled: false
+  secretName: incident-notification
+  urlSecretKey: ntfy-url
+  tokenSecretKey: ntfy-token
+
+source:
+  enabled: false
+  configMapName: incident-monitor-code
+  mountPath: /app/monitor
+  command:
+    - python
+  args:
+    - -m
+    - monitor.receiver
+
+predictor:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: monitoring
+    interval: 60s
+  prometheusUrl: http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090
+  intervalSeconds: 60
+  windowMinutes: 15
+  stepSeconds: 60
+  thresholdPercent: 90
+  horizonMinutes: 10
+  minSamples: 6
+  port: 8091
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+      ephemeral-storage: 8Mi
+    limits:
+      cpu: 100m
+      memory: 96Mi
+      ephemeral-storage: 32Mi
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 48Mi
+    ephemeral-storage: 16Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+    ephemeral-storage: 64Mi
