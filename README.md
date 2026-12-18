@@ -10,12 +10,12 @@ A deliberately small Kubernetes demo for practicing application delivery, predic
 - A Helm chart with a persistent volume, health probes, non-root security settings, and low default resource requests.
 - A Prometheus-backed trend predictor that projects node memory, ledger memory, and ledger storage usage toward a configurable threshold.
 - Alert rules for application failures and hard resource thresholds, alongside alerts for forecast threshold crossings.
-- A read-only web dashboard for recent Alertmanager events, an optional on-demand Prometheus-backed chatbot, and an optional ntfy notification channel.
+- A read-only web dashboard for recent Alertmanager events, an optional on-demand Kubernetes/Prometheus chatbot, and an optional ntfy notification channel.
 - Safe tests for ledger behavior, provider configuration, trend prediction, and simulated Prometheus threshold metrics.
 
 The predictor polls Prometheus history; it does not call an LLM for every sample. A small, conservative trend calculation can warn about a projected threshold crossing before the existing hard-threshold rule fires. Prometheus still needs to scrape and store the measurements first, so this is forecasting before the alert threshold, not before Prometheus observes the pattern. Hard-threshold rules remain as a fallback.
 
-Alertmanager calls the receiver when an alert fires or resolves. The receiver displays the event in a local web dashboard; notifications and alert LLM summaries are disabled by default. The chatbot is a separate, user-initiated feature: it sends a bounded set of current Prometheus alerts and Kubernetes metrics to an Ollama endpoint only when someone submits a question. It has no Kubernetes API access and cannot inspect logs, events, or arbitrary objects. Metrics availability varies by cluster; missing metrics cannot be diagnosed from this chatbot.
+Alertmanager calls the receiver when an alert fires or resolves. The receiver displays the event in a local web dashboard; notifications and alert LLM summaries are disabled by default. The chatbot is a separate, user-initiated feature. When enabled, it reads bounded Prometheus and Kubernetes context and sends it to the configured Ollama endpoint only when someone submits a question. Its Kubernetes identity is read-only and cannot change cluster state. Metrics availability varies by cluster; missing telemetry or application-specific evidence may still require an engineer to investigate.
 
 ## Layout
 
@@ -149,9 +149,13 @@ kubectl create secret generic llm-api-key --namespace monitoring `
 
 The chart reads this Secret only in the incident receiver. Do not send sensitive alert annotations to external providers.
 
-### On-demand Prometheus chatbot
+### On-demand cluster chatbot
 
-The dashboard chatbot is disabled by default and makes no model calls until chat is enabled and a user submits a question. It queries a fixed set of Prometheus signals (firing alerts, scrape target health, pod waiting reasons, OOM kills, failed jobs, unavailable deployments, and recent container restarts), then sends those observations and the question to the configured Ollama chat API. It does not execute PromQL supplied by users, call Kubernetes APIs, collect logs/events, or change cluster state. Its answers are hypotheses for an engineer to verify, not automated remediation.
+The dashboard chatbot is disabled by default and makes no model calls until chat is enabled and a user submits a question. It queries a fixed set of Prometheus signals (firing alerts, scrape target health, pod waiting reasons, OOM kills, failed jobs, unavailable deployments, and recent container restarts). With Kubernetes access enabled (the chart default when chat is enabled), it also reads up to 30 each of pods, deployments, ReplicaSets, StatefulSets, Jobs, CronJobs, events, and nodes across all namespaces. For at most five suspect pods, it fetches up to two containers' recent logs (40 lines / 8 KiB per container). It then sends this bounded context and the question to the configured Ollama chat API. User input cannot supply arbitrary PromQL or Kubernetes API paths. The chatbot cannot change cluster state; its answers are hypotheses for an engineer to verify, not automated remediation.
+
+The Helm chart creates a dedicated ServiceAccount and a ClusterRole/ClusterRoleBinding only when both `chat.enabled` and `chat.kubernetesAccess.enabled` are true. Permissions are limited to `list` on pods, events, nodes, deployments, ReplicaSets, StatefulSets, Jobs, and CronJobs, plus `get` on the `pods/log` subresource. No writes, secrets, exec, or port-forward permissions are granted. This all-namespace view is useful for cross-namespace diagnosis but is broader than namespace-scoped access; set `chat.kubernetesAccess.enabled=false` to turn Kubernetes API access off. When chat and Kubernetes access are both off, the deployment does not mount a Kubernetes service-account token.
+
+**Privacy:** Container logs and event messages can contain credentials, personal data, or other sensitive values. Chat context is sent to the configured Ollama endpoint, which may be outside the cluster. Use a trusted private endpoint, restrict dashboard access (the demo dashboard has no authentication), and review your data-handling requirements before enabling chat. API results and logs are bounded, but the assistant is not a data-loss-prevention filter.
 
 To enable it, first run Ollama and pull a model on a machine/network endpoint reachable from the receiver pod. For example, on a machine with Ollama installed:
 
@@ -172,7 +176,7 @@ helm upgrade --install incident-monitor deploy/helm/incident-monitor `
   --set chat.ollamaModel="deepseek-r1:1.5b"
 ```
 
-`chat.prometheusUrl` defaults to the predictor's Prometheus URL. Set it explicitly if Prometheus is elsewhere. The receiver's `localhost` is the pod itself, not Windows/WSL; a host-only Ollama listener is not automatically reachable from Kubernetes. Keep Ollama private and use network controls rather than exposing it publicly. This chart does not create an Ollama deployment, model download, or GCP resource. Hosting the model on a paid service or VM can still cost money.
+This Helm install creates the dedicated read-only ServiceAccount and cluster-wide RBAC listed above; Kubernetes permissions require authorization from your cluster administrator. `chat.prometheusUrl` defaults to the predictor's Prometheus URL. Set it explicitly if Prometheus is elsewhere. The receiver's `localhost` is the pod itself, not Windows/WSL; a host-only Ollama listener is not automatically reachable from Kubernetes. Keep Ollama private and use network controls rather than exposing it publicly. This chart does not create an Ollama deployment, model download, or GCP resource. Hosting the model on a paid service or VM can still cost money.
 
 ## Deploy and open the alert dashboard
 
@@ -191,7 +195,7 @@ kubectl port-forward --namespace monitoring service/incident-monitor 8090:8090
 
 Open `http://localhost:8090/` in your browser. The dashboard shows recent firing and resolved events, including bounded labels and annotations. It keeps at most 100 events in receiver memory; history is lost if the receiver restarts. The service is ClusterIP-only by default; do not expose this unauthenticated demo dashboard publicly.
 
-To enable alert summaries, choose a supported provider from the table above. To enable the chatbot, follow the separate Ollama setup and set `chat.enabled=true`. The chatbot needs Prometheus and kube-state-metrics data; if a metric isn't scraped, the assistant cannot use it to identify that condition.
+To enable alert summaries, choose a supported provider from the table above. To enable the chatbot, follow the separate Ollama setup and set `chat.enabled=true`; the chart grants its read-only cluster permissions by default. The chatbot uses both Kubernetes API state and Prometheus metrics; if a Prometheus metric isn't scraped, the Kubernetes API may still show workload status, but it cannot supply missing application telemetry or logs from other systems.
 
 ## Optional notifications for later
 
@@ -274,6 +278,6 @@ flowchart LR
   Receiver -. "optional alert summary" .-> HostedLLM
 ```
 
-Prometheus supplies the history used by the trend predictor; the predictor exports forecasts, and Prometheus evaluates both forecast and direct-threshold rules. Alertmanager sends alert events to the receiver. Chat requests separately query a fixed set of Prometheus signals and send the observations to Ollama; there is no chatbot model call on alert delivery. The dashboard is ClusterIP-only and is accessed locally with `kubectl port-forward`.
+Prometheus supplies the history used by the trend predictor; the predictor exports forecasts, and Prometheus evaluates both forecast and direct-threshold rules. Alertmanager sends alert events to the receiver. Chat requests separately query fixed Prometheus signals and read-only Kubernetes API state (including bounded logs for suspect pods), then send that context to Ollama; there is no chatbot model call on alert delivery. The dashboard is ClusterIP-only and is accessed locally with `kubectl port-forward`.
 
-The dashboard is unauthenticated and must not be exposed publicly. Ollama must be reachable privately from the receiver; a loopback-only service on the host is not reachable as `localhost` from a pod. Model inference consumes host resources and can incur cloud charges if hosted on paid infrastructure. The assistant is an aid, not automated remediation: review Prometheus evidence and inspect pod logs/events separately before taking action.
+The dashboard is unauthenticated and must not be exposed publicly. The chatbot's RBAC is read-only but cluster-wide, including container-log access; the model sees the bounded context for each question. Ollama must be reachable privately from the receiver; a loopback-only service on the host is not reachable as `localhost` from a pod. Model inference consumes host resources and can incur cloud charges if hosted on paid infrastructure. The assistant is an aid, not automated remediation: independently verify diagnoses and review sensitive data handling before enabling it.

@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from monitor.chat import collect_incident_context
+from monitor.chat import collect_chat_context, collect_incident_context
 
 
 class PrometheusContextTests(unittest.TestCase):
@@ -47,6 +47,28 @@ class PrometheusContextTests(unittest.TestCase):
     def test_rejects_prometheus_urls_with_credentials(self):
         with self.assertRaisesRegex(ValueError, "must not contain credentials"):
             collect_incident_context("http://user:password@prometheus.local:9090")
+
+    @patch(
+        "monitor.chat.collect_kubernetes_context",
+        return_value={"pods": []},
+    )
+    @patch(
+        "monitor.chat.collect_incident_context",
+        return_value={"queries": {}},
+    )
+    def test_chat_context_includes_kubernetes_only_when_enabled(
+        self, collect_prometheus, collect_kubernetes
+    ):
+        context = collect_chat_context("http://prometheus.local:9090", True)
+
+        self.assertIn("prometheus", context)
+        self.assertEqual(context["kubernetes"], {"pods": []})
+        collect_kubernetes.assert_called_once_with()
+        collect_prometheus.assert_called_once_with("http://prometheus.local:9090")
+
+        context = collect_chat_context("http://prometheus.local:9090", False)
+        self.assertNotIn("kubernetes", context)
+        self.assertEqual(collect_kubernetes.call_count, 1)
 
 
 if __name__ == "__main__":

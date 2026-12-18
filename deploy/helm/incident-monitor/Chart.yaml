@@ -1,6 +1,6 @@
 apiVersion: v2
 name: incident-monitor
-description: Alert dashboard, predictive metrics exporter, and optional AI triage
+description: Alert dashboard, read-only incident chatbot, predictive metrics exporter, and optional AI triage
 type: application
 version: 0.1.0
 appVersion: "1.0.0"

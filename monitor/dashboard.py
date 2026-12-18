@@ -40,7 +40,7 @@ DASHBOARD_HTML = """<!doctype html>
   <main id="alerts" aria-live="polite"></main>
   <section id="chat" aria-labelledby="chat-title">
     <h2 id="chat-title">SRE and DevOps assistant</h2>
-    <p id="chat-notice">Answers use current Prometheus alerts and Kubernetes metrics only. This assistant cannot inspect logs, events, or Kubernetes objects. Chat requires a separately hosted Ollama endpoint and is disabled by default.</p>
+    <p id="chat-notice">When enabled, answers use read-only Kubernetes API data and Prometheus. Logs and events may contain sensitive information and are sent to the configured Ollama endpoint. The assistant cannot change cluster state. Chat is disabled by default.</p>
     <div id="conversation" aria-live="polite" aria-label="Conversation"></div>
     <form id="chat-form">
       <label for="question">Ask about a cluster incident</label>

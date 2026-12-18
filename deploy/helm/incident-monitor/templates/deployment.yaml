@@ -16,6 +16,12 @@ spec:
         app.kubernetes.io/name: {{ include "incident-monitor.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      {{- if and .Values.chat.enabled .Values.chat.kubernetesAccess.enabled }}
+      serviceAccountName: {{ include "incident-monitor.chatServiceAccountName" . | quote }}
+      automountServiceAccountToken: true
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -54,6 +60,8 @@ spec:
               value: {{ .Values.chat.ollamaBaseUrl | quote }}
             - name: CHAT_OLLAMA_MODEL
               value: {{ .Values.chat.ollamaModel | quote }}
+            - name: CHAT_KUBERNETES_ACCESS
+              value: {{ .Values.chat.kubernetesAccess.enabled | quote }}
             {{- if .Values.chat.enabled }}
             - name: PROMETHEUS_URL
               value: {{ .Values.chat.prometheusUrl | default .Values.predictor.prometheusUrl | quote }}

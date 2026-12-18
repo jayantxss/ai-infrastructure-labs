@@ -8,3 +8,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 {{- end -}}
+
+{{- define "incident-monitor.chatServiceAccountName" -}}
+{{- default (printf "%s-chat" .Release.Name) .Values.chat.kubernetesAccess.serviceAccountName | trunc 63 | trimSuffix "-" -}}
+{{- end -}}

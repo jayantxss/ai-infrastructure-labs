@@ -57,8 +57,8 @@ class ProviderRequestTests(unittest.TestCase):
         self.assertEqual(args[0], "http://ollama.local:11434/api/chat")
         self.assertEqual(args[1]["model"], "deepseek-r1:1.5b")
         self.assertEqual(args[1]["messages"][1]["content"], "What is wrong?")
-        self.assertIn("Prometheus observations", args[1]["messages"][-1]["content"])
-        self.assertIn("cannot inspect Kubernetes objects", args[1]["messages"][0]["content"])
+        self.assertIn("Current cluster observations", args[1]["messages"][-1]["content"])
+        self.assertIn("cannot run commands", args[1]["messages"][0]["content"])
 
     def test_chat_rejects_credentials_in_ollama_url(self):
         with self.assertRaisesRegex(ValueError, "must not contain credentials"):

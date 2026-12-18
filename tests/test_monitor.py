@@ -163,8 +163,11 @@ class DashboardHttpTests(unittest.TestCase):
 
     @patch("monitor.receiver.answer_chat", return_value="The pod has restarted.")
     @patch(
-        "monitor.receiver.collect_incident_context",
-        return_value={"queries": {"firing_alerts": []}},
+        "monitor.receiver.collect_chat_context",
+        return_value={
+            "prometheus": {"queries": {"firing_alerts": []}},
+            "kubernetes": {"pods": []},
+        },
     )
     def test_chat_uses_live_prometheus_context(self, collect_context, answer):
         handler = make_handler(
@@ -179,6 +182,7 @@ class DashboardHttpTests(unittest.TestCase):
             "http://ollama.local:11434",
             "deepseek-r1:1.5b",
             "http://prometheus.local:9090",
+            True,
         )
         self.server.shutdown()
         self.server.server_close()
@@ -199,7 +203,7 @@ class DashboardHttpTests(unittest.TestCase):
         with urlopen(request, timeout=2) as response:
             body = json.loads(response.read().decode("utf-8"))
         self.assertEqual(body["reply"], "The pod has restarted.")
-        collect_context.assert_called_once_with("http://prometheus.local:9090")
+        collect_context.assert_called_once_with("http://prometheus.local:9090", True)
         answer.assert_called_once()
 
     def test_chat_is_disabled_without_configuration(self):

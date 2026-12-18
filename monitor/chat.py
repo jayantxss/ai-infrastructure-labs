@@ -4,6 +4,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from monitor.kubernetes import collect_kubernetes_context
+
 
 _MAX_RESPONSE_BYTES = 128 * 1024
 _MAX_SERIES_PER_QUERY = 20
@@ -92,6 +94,13 @@ def collect_incident_context(prometheus_url):
         "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "queries": queries,
     }
+
+
+def collect_chat_context(prometheus_url, kubernetes_access=True):
+    context = {"prometheus": collect_incident_context(prometheus_url)}
+    if kubernetes_access:
+        context["kubernetes"] = collect_kubernetes_context()
+    return context
 
 
 def validate_prometheus_url(prometheus_url):

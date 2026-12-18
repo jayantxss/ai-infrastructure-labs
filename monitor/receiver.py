@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from monitor.chat import collect_incident_context, validate_prometheus_url
+from monitor.chat import collect_chat_context, validate_prometheus_url
 from monitor.dashboard import DASHBOARD_HTML
 from monitor.llm import (
     analyze_alert,
@@ -164,6 +164,7 @@ def make_handler(
     chat_base_url="",
     chat_model="",
     prometheus_url="",
+    kubernetes_access=True,
 ):
     store = alert_store if alert_store is not None else AlertStore()
 
@@ -228,7 +229,7 @@ def make_handler(
                     if not chat_enabled:
                         self._send(503, {"error": "chat_not_configured"})
                         return
-                    context = collect_incident_context(prometheus_url)
+                    context = collect_chat_context(prometheus_url, kubernetes_access)
                     reply = answer_chat(messages, context, chat_base_url, chat_model)
                     self._send(200, {"reply": reply})
                     return
@@ -276,6 +277,12 @@ def main():
     chat_enabled = chat_enabled_value == "true"
     chat_base_url = os.environ.get("CHAT_OLLAMA_BASE_URL", "")
     chat_model = os.environ.get("CHAT_OLLAMA_MODEL", "")
+    kubernetes_access_value = os.environ.get(
+        "CHAT_KUBERNETES_ACCESS", "true"
+    ).lower()
+    if kubernetes_access_value not in ("true", "false"):
+        raise RuntimeError("CHAT_KUBERNETES_ACCESS must be true or false")
+    kubernetes_access = kubernetes_access_value == "true"
     prometheus_url = os.environ.get("PROMETHEUS_URL", "")
     ntfy_url = os.environ.get("NTFY_URL", "")
     ntfy_token = os.environ.get("NTFY_TOKEN", "")
@@ -309,6 +316,7 @@ def main():
             chat_base_url,
             chat_model,
             prometheus_url,
+            kubernetes_access,
         ),
     )
     server.daemon_threads = True
