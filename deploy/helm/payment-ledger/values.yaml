@@ -1,0 +1,44 @@
+replicaCount: 1
+
+image:
+  repository: payment-ledger
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+persistence:
+  enabled: true
+  storageClassName: ""
+  size: 1Gi
+
+serviceMonitor:
+  enabled: true
+  labels:
+    release: monitoring
+  interval: 30s
+
+faultInjection:
+  enabled: false
+
+source:
+  enabled: false
+  configMapName: payment-ledger-code
+  mountPath: /app/ledger
+  command:
+    - python
+  args:
+    - -m
+    - ledger.app
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+    ephemeral-storage: 16Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+    ephemeral-storage: 128Mi

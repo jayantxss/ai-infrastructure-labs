@@ -1,0 +1,102 @@
+grafana:
+  enabled: false
+
+defaultRules:
+  create: false
+
+coreDns:
+  enabled: false
+
+kubeApiServer:
+  enabled: false
+
+kubeControllerManager:
+  enabled: false
+
+kubeEtcd:
+  enabled: false
+
+kubeScheduler:
+  enabled: false
+
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 192Mi
+
+prometheus-node-exporter:
+  hostRootFsMount:
+    mountPropagation: None
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
+
+prometheus:
+  prometheusSpec:
+    retention: 24h
+    scrapeInterval: 60s
+    evaluationInterval: 30s
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 2Gi
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: incident-monitor
+      group_by:
+        - alertname
+        - namespace
+      group_wait: 15s
+      group_interval: 2m
+      repeat_interval: 4h
+      routes: []
+    receivers:
+      - name: incident-monitor
+        webhook_configs:
+          - url: http://incident-monitor.monitoring.svc.cluster.local:8090/api/v1/alerts
+            send_resolved: true
+            max_alerts: 10
+            timeout: 110s

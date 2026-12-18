@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "payment-ledger.name" . }}
+  labels:
+    {{- include "payment-ledger.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "payment-ledger.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "payment-ledger.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: payment-ledger
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.source.enabled }}
+          command:
+            {{- toYaml .Values.source.command | nindent 12 }}
+          args:
+            {{- toYaml .Values.source.args | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: LEDGER_DATABASE
+              value: /data/ledger.db
+            - name: ENABLE_FAULT_INJECTION
+              value: {{ .Values.faultInjection.enabled | quote }}
+            {{- if .Values.source.enabled }}
+            - name: PYTHONPATH
+              value: /app
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: ledger-data
+              mountPath: /data
+            {{- if .Values.source.enabled }}
+            - name: ledger-code
+              mountPath: {{ .Values.source.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: ledger-data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "payment-ledger.name" . }}-data
+          {{- else }}
+          emptyDir:
+            sizeLimit: 128Mi
+          {{- end }}
+        {{- if .Values.source.enabled }}
+        - name: ledger-code
+          configMap:
+            name: {{ .Values.source.configMapName }}
+            defaultMode: 0444
+        {{- end }}

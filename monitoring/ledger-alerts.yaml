@@ -1,0 +1,101 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: payment-ledger-alerts
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: payment-ledger
+      rules:
+        - alert: LedgerApiDown
+          expr: up{service="payment-ledger"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: Payment ledger API is unavailable
+            description: Prometheus has been unable to scrape the payment ledger for at least one minute.
+        - alert: LedgerApplicationErrors
+          expr: sum(rate(ledger_http_requests_total{status=~"5.."}[5m])) > 0.01
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Payment ledger is returning server errors
+            description: The payment ledger has sustained HTTP 5xx responses. Check its pod logs and recent changes.
+        - alert: LedgerContainerMemoryHigh
+          expr: |
+            100 * container_memory_working_set_bytes{container="payment-ledger"}
+              / on (namespace, pod, container)
+            kube_pod_container_resource_limits{container="payment-ledger", resource="memory", unit="byte"} > 90
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Payment ledger container memory is above 90 percent
+            description: The ledger container is close to its configured memory limit. Check recent requests and pod logs.
+        - alert: LedgerPersistentVolumeHigh
+          expr: |
+            100 * (
+              1 - kubelet_volume_stats_available_bytes{persistentvolumeclaim="payment-ledger-data"}
+                / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="payment-ledger-data"}
+            ) > 90
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: Payment ledger persistent volume is above 90 percent
+            description: The ledger PVC is close to full. Check application growth and storage capacity before cleanup.
+        - alert: NodeMemoryHigh
+          expr: 100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 90
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Kubernetes node memory usage is above 90 percent
+            description: A cluster node has sustained memory pressure. Check workloads before making changes.
+        - alert: NodeRootFilesystemHigh
+          expr: |
+            100 * (
+              1 - node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}
+                / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}
+            ) > 90
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Kubernetes node root filesystem usage is above 90 percent
+            description: A cluster node is low on root filesystem space. Inspect logs and container images before cleanup.
+        - alert: PredictedNodeMemoryHigh
+          expr: ai_resource_forecast_active{resource="node_memory"} == 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Node memory is projected to exceed the configured threshold
+            description: Recent node memory history projects it to cross the configured threshold within the forecast horizon. Review workload demand and node capacity.
+        - alert: PredictedLedgerMemoryHigh
+          expr: ai_resource_forecast_active{resource="ledger_memory"} == 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Payment ledger memory is projected to exceed the configured threshold
+            description: The ledger memory trend is projected to cross the configured threshold within the forecast horizon.
+        - alert: PredictedLedgerStorageHigh
+          expr: ai_resource_forecast_active{resource="ledger_storage"} == 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Payment ledger storage is projected to exceed the configured threshold
+            description: The ledger storage trend is projected to cross the configured threshold within the forecast horizon.
+        - alert: PredictedNodeRootFilesystemHigh
+          expr: ai_resource_forecast_active{resource="node_storage"} == 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: Node root filesystem is projected to exceed the configured threshold
+            description: Node root filesystem usage is projected to cross the configured threshold within the forecast horizon.
