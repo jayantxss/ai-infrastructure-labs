@@ -1,6 +1,6 @@
 # AI infrastructure labs: payment ledger and incident triage
 
-A deliberately small Kubernetes demo for practicing application delivery, predictive resource monitoring, Helm, and configurable AI incident triage.
+A deliberately small Kubernetes demo for practicing application delivery, predictive resource monitoring, Helm, and on-demand AI incident support.
 
 > **Demo only:** This is not a bank or a payment processor. It has no authentication and must not be exposed to the public internet or used for real money or personal data.
 
@@ -10,12 +10,12 @@ A deliberately small Kubernetes demo for practicing application delivery, predic
 - A Helm chart with a persistent volume, health probes, non-root security settings, and low default resource requests.
 - A Prometheus-backed trend predictor that projects node memory, ledger memory, and ledger storage usage toward a configurable threshold.
 - Alert rules for application failures and hard resource thresholds, alongside alerts for forecast threshold crossings.
-- A read-only web dashboard for recent Alertmanager events, with optional LLM triage and an optional ntfy notification channel.
+- A read-only web dashboard for recent Alertmanager events, an optional on-demand Prometheus-backed chatbot, and an optional ntfy notification channel.
 - Safe tests for ledger behavior, provider configuration, trend prediction, and simulated Prometheus threshold metrics.
 
 The predictor polls Prometheus history; it does not call an LLM for every sample. A small, conservative trend calculation can warn about a projected threshold crossing before the existing hard-threshold rule fires. Prometheus still needs to scrape and store the measurements first, so this is forecasting before the alert threshold, not before Prometheus observes the pattern. Hard-threshold rules remain as a fallback.
 
-Alertmanager calls the receiver when an alert fires or resolves. The receiver displays the event in a local web dashboard; notifications are disabled by default. LLM triage is also optional and only summarizes alert labels and annotations—it does not detect trends. Logs are not collected or forwarded. Ollama can stay on your machine, while cloud providers receive the selected alert context; do not send sensitive data to them.
+Alertmanager calls the receiver when an alert fires or resolves. The receiver displays the event in a local web dashboard; notifications and alert LLM summaries are disabled by default. The chatbot is a separate, user-initiated feature: it sends a bounded set of current Prometheus alerts and Kubernetes metrics to an Ollama endpoint only when someone submits a question. It has no Kubernetes API access and cannot inspect logs, events, or arbitrary objects. Metrics availability varies by cluster; missing metrics cannot be diagnosed from this chatbot.
 
 ## Layout
 
@@ -24,7 +24,7 @@ Alertmanager calls the receiver when an alert fires or resolves. The receiver di
 | `ledger/` | HTTP API, SQLite ledger, and Prometheus metrics |
 | `monitor/` | Alert dashboard/receiver, provider clients, trend predictor/exporter, and optional ntfy push |
 | `deploy/helm/payment-ledger/` | Ledger API chart |
-| `deploy/helm/incident-monitor/` | AI triage, prediction exporter, and notification chart |
+| `deploy/helm/incident-monitor/` | Alert receiver, chatbot configuration, prediction exporter, and notification chart |
 | `monitoring/` | Prometheus rules, rule tests, and low-footprint monitoring values |
 | `tests/` | Standard-library unit and HTTP tests |
 
@@ -48,7 +48,7 @@ The chart defaults are intentionally modest:
 | Prometheus | 100m CPU, 256 MiB memory | 500m CPU, 512 MiB memory |
 | Alertmanager | 25m CPU, 64 MiB memory | 200m CPU, 128 MiB memory |
 
-Prometheus keeps 24 hours of data on a 2 GiB PVC. Grafana is disabled by default; enable it if you want dashboards and have the resources. The Kubernetes monitoring chart also runs supporting components, so check the combined usage against your cluster before installing. The Ollama model file is about 2 GiB on disk; loading it for inference uses additional RAM and CPU. In a local test, inference used roughly 1.8 GiB of RAM and saturated the CPU, though actual usage varies by model and machine. WSL/K3s and Windows share the same physical resources, so do not treat their free-memory readings as separate pools. The predictor itself does not load a model; only the receiver makes an optional LLM call when handling an alert.
+Prometheus keeps 24 hours of data on a 2 GiB PVC. Grafana is disabled by default; enable it if you want dashboards and have the resources. The Kubernetes monitoring chart also runs supporting components, so check the combined usage against your cluster before installing. No Ollama server or model is deployed by these charts. Chat is disabled by default and calls the separately hosted Ollama endpoint only for a user-submitted question; the model still uses the host's RAM, CPU, and disk, and may incur costs if hosted on a paid cloud service. WSL/K3s and Windows share physical resources, so do not treat their free-memory readings as separate pools.
 
 The ledger uses a single SQLite database on a PVC, so keep `replicaCount: 1`. The charts do not set up a database cluster or horizontal scaling.
 
@@ -129,14 +129,13 @@ Amounts are integer minor units to avoid floating-point currency calculations. `
 
 The predictor defaults to a 15-minute Prometheus range, one-minute query samples, at least six usable samples, and a 10-minute forecast horizon. It uses a robust median of pairwise slopes and requires a consistent positive trend before forecasting a threshold crossing. It exports `ai_resource_*` metrics for node memory, node root filesystem usage, ledger memory, and ledger storage; the included Prometheus rules alert on those forecasts. It also retains the existing direct threshold rules. Expect a few minutes of history before forecasts become available.
 
-The included PromQL assumes the ledger container is named `payment-ledger` and its PVC is named `payment-ledger-data`; change those queries in `monitor/predictor.py` if you use different chart names. Prediction is a recommendation/alert only: it does not scale workloads, change resource limits, or mutate the cluster. Prometheus remains the telemetry source. No MCP server is needed between Prometheus and the predictor or between the receiver and an LLM. A read-only MCP interface could be added later for natural-language questions, but it is a separate user-facing feature.
+The included PromQL assumes the ledger container is named `payment-ledger` and its PVC is named `payment-ledger-data`; change those queries in `monitor/predictor.py` if you use different chart names. Prediction is a recommendation/alert only: it does not scale workloads, change resource limits, or mutate the cluster. Prometheus remains the telemetry source.
 
-The receiver supports these LLM settings through Helm values. It defaults to `none`, so the dashboard works without an LLM endpoint or API key:
+Alert summaries support these LLM settings through Helm values. The default is `none`, so alerts appear in the dashboard without an LLM endpoint or API key. Ollama is deliberately not an alert-summary provider; automatic alerts do not trigger local model inference.
 
 | Provider | Required values |
 | --- | --- |
 | None (default) | No LLM call; alerts still appear in the dashboard |
-| Ollama | `llm.provider=ollama`, `llm.baseUrl` reachable from the receiver pod, and `llm.model` |
 | OpenAI | `llm.provider=openai`, account-supported `llm.model`, and `LLM_API_KEY` from a Kubernetes Secret |
 | Gemini | `llm.provider=gemini`, account-supported `llm.model`, and `LLM_API_KEY` from a Kubernetes Secret |
 | OpenAI-compatible local endpoint | `llm.provider=openai-compatible`, `llm.baseUrl`, `llm.model`, and optionally `LLM_API_KEY` |
@@ -148,11 +147,36 @@ kubectl create secret generic llm-api-key --namespace monitoring `
   --from-literal=api-key="REPLACE_WITH_YOUR_KEY"
 ```
 
-The chart reads this Secret only in the incident receiver. In Kubernetes, `localhost` means the receiver pod itself—not Windows or WSL—so an Ollama URL must actually be reachable from the pod. Do not expose Ollama to the public internet; if you choose to make it reachable outside localhost, restrict access with host firewall rules and account for the model’s RAM/CPU use.
+The chart reads this Secret only in the incident receiver. Do not send sensitive alert annotations to external providers.
+
+### On-demand Prometheus chatbot
+
+The dashboard chatbot is disabled by default and makes no model calls until chat is enabled and a user submits a question. It queries a fixed set of Prometheus signals (firing alerts, scrape target health, pod waiting reasons, OOM kills, failed jobs, unavailable deployments, and recent container restarts), then sends those observations and the question to the configured Ollama chat API. It does not execute PromQL supplied by users, call Kubernetes APIs, collect logs/events, or change cluster state. Its answers are hypotheses for an engineer to verify, not automated remediation.
+
+To enable it, first run Ollama and pull a model on a machine/network endpoint reachable from the receiver pod. For example, on a machine with Ollama installed:
+
+```powershell
+ollama pull deepseek-r1:1.5b
+```
+
+Configure Helm with a private, receiver-reachable Ollama URL and enable chat:
+
+```powershell
+helm upgrade --install incident-monitor deploy/helm/incident-monitor `
+  --namespace monitoring `
+  --set image.repository=python `
+  --set image.tag=3.12-alpine `
+  --set source.enabled=true `
+  --set chat.enabled=true `
+  --set chat.ollamaBaseUrl="http://OLLAMA_HOST:11434" `
+  --set chat.ollamaModel="deepseek-r1:1.5b"
+```
+
+`chat.prometheusUrl` defaults to the predictor's Prometheus URL. Set it explicitly if Prometheus is elsewhere. The receiver's `localhost` is the pod itself, not Windows/WSL; a host-only Ollama listener is not automatically reachable from Kubernetes. Keep Ollama private and use network controls rather than exposing it publicly. This chart does not create an Ollama deployment, model download, or GCP resource. Hosting the model on a paid service or VM can still cost money.
 
 ## Deploy and open the alert dashboard
 
-The dashboard works without an email address, mail password, ntfy topic, or LLM configuration. Install the receiver and predictor after Prometheus Operator is ready:
+The dashboard and alert receiver work without an email address, mail password, ntfy topic, LLM provider, or Ollama endpoint. Install the receiver and predictor after Prometheus Operator is ready:
 
 ```powershell
 kubectl create configmap incident-monitor-code --namespace monitoring --from-file=monitor --dry-run=client -o yaml | kubectl apply -f -
@@ -167,7 +191,7 @@ kubectl port-forward --namespace monitoring service/incident-monitor 8090:8090
 
 Open `http://localhost:8090/` in your browser. The dashboard shows recent firing and resolved events, including bounded labels and annotations. It keeps at most 100 events in receiver memory; history is lost if the receiver restarts. The service is ClusterIP-only by default; do not expose this unauthenticated demo dashboard publicly.
 
-To enable AI triage later, choose a provider from the table above. For OpenAI or Gemini, set the provider and model and create the `llm-api-key` Secret. For Ollama or another local endpoint, configure a base URL reachable from the pod; an address such as `host.docker.internal` may not resolve from K3s.
+To enable alert summaries, choose a supported provider from the table above. To enable the chatbot, follow the separate Ollama setup and set `chat.enabled=true`. The chatbot needs Prometheus and kube-state-metrics data; if a metric isn't scraped, the assistant cannot use it to identify that condition.
 
 ## Optional notifications for later
 
@@ -226,7 +250,7 @@ flowchart LR
     Predictor["Trend predictor<br/>queries history + calculates forecasts"]
     Rules["Prometheus rules<br/>forecast + hard thresholds"]
     Alertmanager["Alertmanager"]
-    Receiver["incident-monitor pod<br/>webhook + dashboard + optional triage"]
+    Receiver["incident-monitor pod<br/>webhook + dashboard + on-demand chat"]
     Browser["Browser"]
     KeySecret["Optional Kubernetes Secret<br/>provider API key"]
 
@@ -237,24 +261,19 @@ flowchart LR
     Rules -->|"firing/resolved alerts"| Alertmanager
     Alertmanager -->|"webhook"| Receiver
     Browser <-->|"localhost:8090 port-forward"| Receiver
+    Receiver -->|"fixed instant queries for user chat"| Prometheus
     KeySecret -. "optional provider credential" .-> Receiver
   end
 
-  subgraph Host["Windows host and WSL share physical resources"]
-    Relay["Temporary host relay<br/>host-reachable:11435 -> 127.0.0.1:11434"]
-    Ollama["Ollama on host<br/>127.0.0.1:11434"]
-    Model["lfm3-omni:latest<br/>about 2 GiB on disk"]
-    Relay -->|"forwards to loopback"| Ollama
-    Ollama -->|"loads for inference"| Model
-  end
+  Ollama["Optional separately hosted Ollama endpoint<br/>chat only"]
+  Model["Configured Ollama model"]
+  Ollama -->|"loads for inference"| Model
+  Receiver -. "only after a chat question" .-> Ollama
 
   HostedLLM["Optional hosted LLM API<br/>OpenAI / Gemini / compatible"]
-  Receiver -. "optional triage on alert" .-> Relay
-  Receiver -. "optional HTTPS request" .-> HostedLLM
+  Receiver -. "optional alert summary" .-> HostedLLM
 ```
 
-Prometheus supplies the history used by the trend predictor; the predictor exports forecasts, and Prometheus evaluates both forecast and direct-threshold rules. Alertmanager sends alert events to the receiver, which serves the dashboard and may ask the configured LLM to summarize an alert. The LLM is not in the metrics or prediction loop. The dashboard is ClusterIP-only and is accessed locally with `kubectl port-forward`.
+Prometheus supplies the history used by the trend predictor; the predictor exports forecasts, and Prometheus evaluates both forecast and direct-threshold rules. Alertmanager sends alert events to the receiver. Chat requests separately query a fixed set of Prometheus signals and send the observations to Ollama; there is no chatbot model call on alert delivery. The dashboard is ClusterIP-only and is accessed locally with `kubectl port-forward`.
 
-When Ollama listens only on `127.0.0.1`, that address inside a pod refers to the pod, not the Windows host. A pod therefore needs a reachable host endpoint. For the temporary connectivity test on this machine, a host relay forwarded a dedicated port to Ollama's loopback listener; a Windows Firewall rule restricted access to the cluster's pod CIDR and node address. Both were removed after the test. Keep Ollama loopback-only, restrict any relay to trusted cluster sources, and never expose it to the public internet. The chart remains configured with `llm.provider=none` by default.
-
-The model's disk size is not its RAM requirement: Ollama loads model data into memory and uses CPU during inference. The relay itself adds little overhead; the model is the resource-intensive part. Check available host/WSL memory before enabling inference on a small machine. The dashboard is an aid, not automated remediation. Review the alert and pod logs before taking action. Cost optimization, automated scaling, and natural-language cluster operations remain future extensions; the current predictor only surfaces resource trends and leaves changes to the engineer.
+The dashboard is unauthenticated and must not be exposed publicly. Ollama must be reachable privately from the receiver; a loopback-only service on the host is not reachable as `localhost` from a pod. Model inference consumes host resources and can incur cloud charges if hosted on paid infrastructure. The assistant is an aid, not automated remediation: review Prometheus evidence and inspect pod logs/events separately before taking action.

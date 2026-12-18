@@ -48,6 +48,16 @@ spec:
                   name: {{ .Values.llm.apiKeySecretName }}
                   key: {{ .Values.llm.apiKeySecretKey }}
                   optional: true
+            - name: CHAT_ENABLED
+              value: {{ .Values.chat.enabled | quote }}
+            - name: CHAT_OLLAMA_BASE_URL
+              value: {{ .Values.chat.ollamaBaseUrl | quote }}
+            - name: CHAT_OLLAMA_MODEL
+              value: {{ .Values.chat.ollamaModel | quote }}
+            {{- if .Values.chat.enabled }}
+            - name: PROMETHEUS_URL
+              value: {{ .Values.chat.prometheusUrl | default .Values.predictor.prometheusUrl | quote }}
+            {{- end }}
             {{- if .Values.notification.enabled }}
             - name: NTFY_URL
               valueFrom:

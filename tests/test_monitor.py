@@ -2,6 +2,7 @@ import json
 import unittest
 from http.server import ThreadingHTTPServer
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
@@ -80,7 +81,7 @@ class AlertContextTests(unittest.TestCase):
         notify.assert_not_called()
 
     @patch("monitor.receiver.send_notification")
-    @patch("monitor.receiver.analyze_alert", side_effect=RuntimeError("Ollama is offline"))
+    @patch("monitor.receiver.analyze_alert", side_effect=RuntimeError("LLM provider is offline"))
     def test_sends_push_when_llm_is_unavailable(self, analyze, notify):
         process_alert(
             {
@@ -92,9 +93,9 @@ class AlertContextTests(unittest.TestCase):
                     }
                 ],
             },
-            "ollama",
-            "http://ollama.invalid",
-            "lfm3-omni:latest",
+            "openai-compatible",
+            "http://llm.invalid",
+            "local-model",
             "",
             "https://ntfy.sh/private-topic",
             "",
@@ -158,6 +159,62 @@ class DashboardHttpTests(unittest.TestCase):
             page = response.read().decode("utf-8")
         self.assertIn("Incident Monitor", page)
         self.assertIn("/api/v1/alerts", page)
+        self.assertIn("/api/v1/chat", page)
+
+    @patch("monitor.receiver.answer_chat", return_value="The pod has restarted.")
+    @patch(
+        "monitor.receiver.collect_incident_context",
+        return_value={"queries": {"firing_alerts": []}},
+    )
+    def test_chat_uses_live_prometheus_context(self, collect_context, answer):
+        handler = make_handler(
+            "none",
+            "",
+            "",
+            "",
+            "",
+            "",
+            self.store,
+            True,
+            "http://ollama.local:11434",
+            "deepseek-r1:1.5b",
+            "http://prometheus.local:9090",
+        )
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = "http://127.0.0.1:%d" % self.server.server_port
+        request = Request(
+            self.base_url + "/api/v1/chat",
+            data=json.dumps(
+                {"messages": [{"role": "user", "content": "Why is my pod restarting?"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        with urlopen(request, timeout=2) as response:
+            body = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(body["reply"], "The pod has restarted.")
+        collect_context.assert_called_once_with("http://prometheus.local:9090")
+        answer.assert_called_once()
+
+    def test_chat_is_disabled_without_configuration(self):
+        request = Request(
+            self.base_url + "/api/v1/chat",
+            data=json.dumps(
+                {"messages": [{"role": "user", "content": "Why did this fail?"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        with self.assertRaises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        self.assertEqual(error.exception.code, 503)
 
 
 if __name__ == "__main__":

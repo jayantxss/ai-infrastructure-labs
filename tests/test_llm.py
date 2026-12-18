@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from monitor.llm import analyze_alert, validate_provider_config
+from monitor.llm import answer_chat, analyze_alert, validate_provider_config
 
 
 class ProviderConfigTests(unittest.TestCase):
@@ -15,8 +15,8 @@ class ProviderConfigTests(unittest.TestCase):
             validate_provider_config("gemini", "", "model-name", "")
 
     def test_requires_base_url_for_local_providers(self):
-        with self.assertRaisesRegex(ValueError, "LLM_BASE_URL"):
-            validate_provider_config("ollama", "", "lfm3-omni:latest", "")
+        with self.assertRaisesRegex(ValueError, "LLM_PROVIDER"):
+            validate_provider_config("ollama", "http://ollama.local", "model", "")
         with self.assertRaisesRegex(ValueError, "LLM_BASE_URL"):
             validate_provider_config("openai-compatible", "", "model-name", "")
 
@@ -38,20 +38,36 @@ class ProviderConfigTests(unittest.TestCase):
 
 class ProviderRequestTests(unittest.TestCase):
     @patch("monitor.llm._post_json")
-    def test_uses_ollama_chat_api(self, post_json):
+    def test_chat_uses_ollama_with_prometheus_context_and_history(self, post_json):
         post_json.return_value = {"message": {"content": "Check the pod logs."}}
 
-        result = analyze_alert(
-            {"alerts": []},
-            "ollama",
+        result = answer_chat(
+            [
+                {"role": "user", "content": "What is wrong?"},
+                {"role": "assistant", "content": "A pod is restarting."},
+                {"role": "user", "content": "Which one?"},
+            ],
+            {"queries": {"crash_loop_or_image_errors": []}},
             "http://ollama.local:11434/",
-            "lfm3-omni:latest",
+            "deepseek-r1:1.5b",
         )
 
         self.assertEqual(result, "Check the pod logs.")
         args = post_json.call_args.args
         self.assertEqual(args[0], "http://ollama.local:11434/api/chat")
-        self.assertEqual(args[1]["model"], "lfm3-omni:latest")
+        self.assertEqual(args[1]["model"], "deepseek-r1:1.5b")
+        self.assertEqual(args[1]["messages"][1]["content"], "What is wrong?")
+        self.assertIn("Prometheus observations", args[1]["messages"][-1]["content"])
+        self.assertIn("cannot inspect Kubernetes objects", args[1]["messages"][0]["content"])
+
+    def test_chat_rejects_credentials_in_ollama_url(self):
+        with self.assertRaisesRegex(ValueError, "must not contain credentials"):
+            answer_chat(
+                [{"role": "user", "content": "What failed?"}],
+                {},
+                "http://user:password@ollama.local",
+                "model",
+            )
 
     @patch("monitor.llm._post_json")
     def test_uses_openai_compatible_chat_api_and_bearer_key(self, post_json):

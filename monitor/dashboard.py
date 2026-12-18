@@ -22,6 +22,13 @@ DASHBOARD_HTML = """<!doctype html>
     .muted, time { color: #888; font-size: .9rem; }
     pre { overflow-wrap: anywhere; white-space: pre-wrap; }
     .empty { border: 1px dashed #8888; border-radius: .6rem; padding: 1.5rem; }
+    #chat { border-top: 1px solid #8886; margin-top: 2rem; padding-top: 1rem; }
+    #conversation { display: grid; gap: .75rem; margin: 1rem 0; }
+    .message { border: 1px solid #8886; border-radius: .6rem; padding: .75rem; white-space: pre-wrap; }
+    .message.user { margin-left: 2rem; }
+    .message.assistant { margin-right: 2rem; }
+    #chat-form { display: grid; gap: .5rem; }
+    textarea { font: inherit; min-height: 5rem; padding: .5rem; }
   </style>
 </head>
 <body>
@@ -31,9 +38,21 @@ DASHBOARD_HTML = """<!doctype html>
   </header>
   <p id="notice">Recent Alertmanager events refresh every 10 seconds. History is kept in memory and clears when the receiver restarts.</p>
   <main id="alerts" aria-live="polite"></main>
+  <section id="chat" aria-labelledby="chat-title">
+    <h2 id="chat-title">SRE and DevOps assistant</h2>
+    <p id="chat-notice">Answers use current Prometheus alerts and Kubernetes metrics only. This assistant cannot inspect logs, events, or Kubernetes objects. Chat requires a separately hosted Ollama endpoint and is disabled by default.</p>
+    <div id="conversation" aria-live="polite" aria-label="Conversation"></div>
+    <form id="chat-form">
+      <label for="question">Ask about a cluster incident</label>
+      <textarea id="question" maxlength="2000" required></textarea>
+      <button id="ask" type="submit">Ask</button>
+    </form>
+  </section>
   <script>
     const list = document.querySelector("#alerts");
     const notice = document.querySelector("#notice");
+    const conversation = document.querySelector("#conversation");
+    const chatMessages = [];
 
     function appendText(parent, tag, value, className) {
       const element = document.createElement(tag);
@@ -92,6 +111,47 @@ DASHBOARD_HTML = """<!doctype html>
         notice.textContent = "Could not load alerts: " + error.message;
       }
     }
+
+    function appendChatMessage(role, content) {
+      const message = document.createElement("div");
+      message.className = "message " + role;
+      message.textContent = content;
+      conversation.appendChild(message);
+      message.scrollIntoView({ block: "nearest" });
+    }
+
+    document.querySelector("#chat-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const question = document.querySelector("#question");
+      const ask = document.querySelector("#ask");
+      const content = question.value.trim();
+      if (!content) return;
+      chatMessages.push({ role: "user", content });
+      appendChatMessage("user", content);
+      question.value = "";
+      ask.disabled = true;
+      try {
+        const response = await fetch("/api/v1/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ messages: chatMessages.slice(-12) })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error === "chat_not_configured"
+            ? "Chat is not configured. Set an Ollama endpoint and enable chat in Helm."
+            : "Chat request failed (" + response.status + ").");
+        }
+        chatMessages.push({ role: "assistant", content: data.reply });
+        appendChatMessage("assistant", data.reply);
+      } catch (error) {
+        appendChatMessage("assistant", error.message);
+      } finally {
+        ask.disabled = false;
+        question.focus();
+      }
+    });
 
     document.querySelector("#refresh").addEventListener("click", refresh);
     refresh();

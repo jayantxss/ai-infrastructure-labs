@@ -10,11 +10,19 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from monitor.chat import collect_incident_context, validate_prometheus_url
 from monitor.dashboard import DASHBOARD_HTML
-from monitor.llm import analyze_alert, validate_provider_config
+from monitor.llm import (
+    analyze_alert,
+    answer_chat,
+    validate_chat_config,
+    validate_provider_config,
+)
 
 
 _MAX_BODY_BYTES = 64 * 1024
+_MAX_CHAT_MESSAGES = 12
+_MAX_CHAT_MESSAGE_CHARS = 2000
 _NTFY_TIMEOUT_SECONDS = 10
 _MAX_STORED_EVENTS = 100
 
@@ -117,7 +125,46 @@ def process_alert(
         send_notification(message, title, ntfy_url, ntfy_token)
 
 
-def make_handler(provider, base_url, model, api_key, ntfy_url, ntfy_token, alert_store=None):
+def chat_messages(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Chat request must be a JSON object")
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("Chat request must contain a non-empty messages list")
+    if len(messages) > _MAX_CHAT_MESSAGES:
+        raise ValueError("Chat request contains too many messages")
+
+    bounded_messages = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Each chat message must be an object")
+        role = message.get("role")
+        content = message.get("content")
+        if role not in ("user", "assistant"):
+            raise ValueError("Chat message role must be user or assistant")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Chat message content must be non-empty text")
+        if len(content) > _MAX_CHAT_MESSAGE_CHARS:
+            raise ValueError("Chat message is too long")
+        bounded_messages.append({"role": role, "content": content.strip()})
+    if bounded_messages[-1]["role"] != "user":
+        raise ValueError("The latest chat message must be from the user")
+    return bounded_messages
+
+
+def make_handler(
+    provider,
+    base_url,
+    model,
+    api_key,
+    ntfy_url,
+    ntfy_token,
+    alert_store=None,
+    chat_enabled=False,
+    chat_base_url="",
+    chat_model="",
+    prometheus_url="",
+):
     store = alert_store if alert_store is not None else AlertStore()
 
     class RequestHandler(BaseHTTPRequestHandler):
@@ -162,7 +209,8 @@ def make_handler(provider, base_url, model, api_key, ntfy_url, ntfy_token, alert
                 self._send(404, {"error": "not_found"})
 
         def do_POST(self):
-            if self.path != "/api/v1/alerts":
+            is_chat = self.path == "/api/v1/chat"
+            if self.path != "/api/v1/alerts" and not is_chat:
                 self._send(404, {"error": "not_found"})
                 return
             try:
@@ -175,6 +223,15 @@ def make_handler(provider, base_url, model, api_key, ntfy_url, ntfy_token, alert
                 return
             try:
                 payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+                if is_chat:
+                    messages = chat_messages(payload)
+                    if not chat_enabled:
+                        self._send(503, {"error": "chat_not_configured"})
+                        return
+                    context = collect_incident_context(prometheus_url)
+                    reply = answer_chat(messages, context, chat_base_url, chat_model)
+                    self._send(200, {"reply": reply})
+                    return
                 if not isinstance(payload, dict):
                     raise ValueError("Alertmanager payload must be a JSON object")
                 process_alert(
@@ -188,11 +245,16 @@ def make_handler(provider, base_url, model, api_key, ntfy_url, ntfy_token, alert
                     store,
                 )
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
-                self._send(400, {"error": "invalid_alert_payload", "message": str(error)})
+                error_name = "invalid_chat_request" if is_chat else "invalid_alert_payload"
+                self._send(400, {"error": error_name, "message": str(error)})
                 return
             except RuntimeError:
-                logging.exception("Could not process Alertmanager notification")
-                self._send(502, {"error": "notification_delivery_failed"})
+                if is_chat:
+                    logging.exception("Could not answer incident chat request")
+                    self._send(502, {"error": "chat_unavailable"})
+                else:
+                    logging.exception("Could not process Alertmanager notification")
+                    self._send(502, {"error": "notification_delivery_failed"})
                 return
             self._send(202, {"status": "accepted"})
 
@@ -208,12 +270,25 @@ def main():
     base_url = os.environ.get("LLM_BASE_URL", "")
     model = os.environ.get("LLM_MODEL", "lfm3-omni:latest")
     api_key = os.environ.get("LLM_API_KEY", "")
+    chat_enabled_value = os.environ.get("CHAT_ENABLED", "false").lower()
+    if chat_enabled_value not in ("true", "false"):
+        raise RuntimeError("CHAT_ENABLED must be true or false")
+    chat_enabled = chat_enabled_value == "true"
+    chat_base_url = os.environ.get("CHAT_OLLAMA_BASE_URL", "")
+    chat_model = os.environ.get("CHAT_OLLAMA_MODEL", "")
+    prometheus_url = os.environ.get("PROMETHEUS_URL", "")
     ntfy_url = os.environ.get("NTFY_URL", "")
     ntfy_token = os.environ.get("NTFY_TOKEN", "")
     try:
         base_url = validate_provider_config(provider, base_url, model, api_key)
     except ValueError as error:
         raise RuntimeError(str(error)) from error
+    if chat_enabled:
+        try:
+            chat_base_url = validate_chat_config(chat_base_url, chat_model)
+            prometheus_url = validate_prometheus_url(prometheus_url)
+        except ValueError as error:
+            raise RuntimeError(str(error)) from error
     if ntfy_url:
         ntfy_parts = urlsplit(ntfy_url)
         if ntfy_parts.scheme not in ("http", "https") or not ntfy_parts.netloc:
@@ -230,6 +305,10 @@ def main():
             ntfy_url,
             ntfy_token,
             alert_store,
+            chat_enabled,
+            chat_base_url,
+            chat_model,
+            prometheus_url,
         ),
     )
     server.daemon_threads = True

@@ -16,6 +16,12 @@ llm:
   apiKeySecretName: llm-api-key
   apiKeySecretKey: api-key
 
+chat:
+  enabled: false
+  ollamaBaseUrl: ""
+  ollamaModel: deepseek-r1:1.5b
+  prometheusUrl: ""
+
 notification:
   enabled: false
   secretName: incident-notification
