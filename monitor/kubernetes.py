@@ -51,7 +51,6 @@ class KubernetesApi:
         if not self.token:
             raise RuntimeError("Kubernetes service-account token is empty")
         self.timeout = timeout
-        self.resource_version = None
 
     def _request(self, path, accept):
         request = Request(
@@ -81,11 +80,8 @@ class KubernetesApi:
 
     def list(self, path):
         separator = "&" if "?" in path else "?"
-        params = {"limit": str(_MAX_ITEMS_PER_RESOURCE)}
-        if path == "/api/v1/events" and self.resource_version:
-            params["resourceVersion"] = self.resource_version
         body = self._request(
-            path + separator + urlencode(params),
+            path + separator + "limit=%d" % _MAX_ITEMS_PER_RESOURCE,
             "application/json",
         )
         try:
@@ -95,10 +91,6 @@ class KubernetesApi:
         if not isinstance(result, dict) or not isinstance(result.get("items"), list):
             raise RuntimeError("Kubernetes API returned a malformed list response")
         metadata = result.get("metadata") or {}
-        if isinstance(metadata, dict):
-            resource_version = metadata.get("resourceVersion")
-            if isinstance(resource_version, str) and resource_version:
-                self.resource_version = resource_version
         return result["items"][:_MAX_ITEMS_PER_RESOURCE], bool(
             isinstance(metadata, dict) and metadata.get("continue")
         )

@@ -141,7 +141,7 @@ DASHBOARD_HTML = """<!doctype html>
         if (!response.ok) {
           throw new Error(data.error === "chat_not_configured"
             ? "Chat is not configured. Set an Ollama endpoint and enable chat in Helm."
-            : (data.message || "Chat request failed (" + response.status + ")."));
+            : "Chat request failed (" + response.status + ").");
         }
         chatMessages.push({ role: "assistant", content: data.reply });
         appendChatMessage("assistant", data.reply);

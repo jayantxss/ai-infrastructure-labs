@@ -249,13 +249,10 @@ def make_handler(
                 error_name = "invalid_chat_request" if is_chat else "invalid_alert_payload"
                 self._send(400, {"error": error_name, "message": str(error)})
                 return
-            except RuntimeError as error:
+            except RuntimeError:
                 if is_chat:
-                    logging.error("Could not answer incident chat request: %s", error)
-                    self._send(
-                        502,
-                        {"error": "chat_unavailable", "message": str(error)[:400]},
-                    )
+                    logging.exception("Could not answer incident chat request")
+                    self._send(502, {"error": "chat_unavailable"})
                 else:
                     logging.exception("Could not process Alertmanager notification")
                     self._send(502, {"error": "notification_delivery_failed"})

@@ -1,17 +1,7 @@
-import json
-from io import BytesIO
 import unittest
-from urllib.error import HTTPError
 from unittest.mock import patch
 
-from monitor.llm import (
-    _MAX_CHAT_CONTEXT_CHARS,
-    _compact_chat_context,
-    _post_json,
-    answer_chat,
-    analyze_alert,
-    validate_provider_config,
-)
+from monitor.llm import answer_chat, analyze_alert, validate_provider_config
 
 
 class ProviderConfigTests(unittest.TestCase):
@@ -69,55 +59,6 @@ class ProviderRequestTests(unittest.TestCase):
         self.assertEqual(args[1]["messages"][1]["content"], "What is wrong?")
         self.assertIn("Current cluster observations", args[1]["messages"][-1]["content"])
         self.assertIn("cannot run commands", args[1]["messages"][0]["content"])
-        self.assertEqual(args[1]["options"]["num_ctx"], 4096)
-        self.assertEqual(args[1]["options"]["num_predict"], 300)
-
-    @patch("monitor.llm._post_json")
-    def test_chat_compacts_large_context_and_limits_history(self, post_json):
-        post_json.return_value = {"message": {"content": "Check the pod logs."}}
-        context = {
-            "kubernetes": {
-                "pods": [
-                    {"name": "pod-%d" % index, "message": "x" * 1000}
-                    for index in range(30)
-                ]
-            }
-        }
-        messages = [
-            {"role": "user", "content": "older question " * 40},
-            {"role": "assistant", "content": "older answer " * 40},
-            {"role": "user", "content": "recent question " * 40},
-            {"role": "assistant", "content": "recent answer " * 40},
-            {"role": "user", "content": "Which pod needs attention?"},
-        ]
-
-        answer_chat(messages, context, "http://ollama.local:11434", "model")
-
-        request_messages = post_json.call_args.args[1]["messages"]
-        self.assertEqual(len(request_messages), 4)
-        self.assertLessEqual(len(request_messages[1]["content"]), 300)
-        self.assertLessEqual(len(request_messages[2]["content"]), 300)
-        user_prompt = request_messages[-1]["content"]
-        observations = user_prompt.split("Current cluster observations (JSON):\n", 1)[1]
-        self.assertLessEqual(len(observations), _MAX_CHAT_CONTEXT_CHARS)
-        self.assertIn('"_context_truncated":true', observations)
-        self.assertIn('"name":"pod-0"', observations)
-
-    @patch(
-        "monitor.llm.urlopen",
-        side_effect=HTTPError(
-            "http://ollama.local:11434/api/chat",
-            400,
-            "Bad Request",
-            {},
-            BytesIO(json.dumps({"error": "prompt exceeds context window"}).encode()),
-        ),
-    )
-    def test_post_json_preserves_bounded_provider_error_detail(self, urlopen):
-        with self.assertRaisesRegex(
-            RuntimeError, "HTTP 400: prompt exceeds context window"
-        ):
-            _post_json("http://ollama.local:11434/api/chat", {}, {}, 1)
 
     def test_chat_rejects_credentials_in_ollama_url(self):
         with self.assertRaisesRegex(ValueError, "must not contain credentials"):

@@ -5,9 +5,6 @@ from urllib.request import Request, urlopen
 
 
 _MAX_RESPONSE_BYTES = 64 * 1024
-_MAX_CHAT_CONTEXT_CHARS = 3500
-_MAX_CHAT_HISTORY_MESSAGES = 2
-_MAX_CHAT_HISTORY_CHARS = 300
 _PROVIDERS = {"none", "openai", "gemini", "openai-compatible"}
 _DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
@@ -60,16 +57,7 @@ def _post_json(url, payload, headers, timeout):
         with urlopen(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
-        body = error.read(2048)
-        try:
-            response = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            response = {}
-        detail = response.get("error") if isinstance(response, dict) else None
-        message = "LLM provider returned HTTP %d" % error.code
-        if isinstance(detail, str) and detail.strip():
-            message += ": " + detail.strip()[:300]
-        raise RuntimeError(message) from error
+        raise RuntimeError("LLM provider returned HTTP %d" % error.code) from error
     except (URLError, TimeoutError, OSError) as error:
         raise RuntimeError("LLM provider request failed: %s" % error) from error
     if len(body) > _MAX_RESPONSE_BYTES:
@@ -168,48 +156,6 @@ def validate_chat_config(base_url, model):
     return base_url.rstrip("/")
 
 
-def _compact_context_value(value, max_items, max_text_chars):
-    if isinstance(value, str):
-        return value[:max_text_chars], len(value) > max_text_chars
-    if isinstance(value, list):
-        compacted = [
-            _compact_context_value(item, max_items, max_text_chars)
-            for item in value[:max_items]
-        ]
-        result = [item for item, _ in compacted]
-        truncated = len(value) > max_items or any(flag for _, flag in compacted)
-        return result, truncated
-    if isinstance(value, dict):
-        result = {}
-        truncated = False
-        for key, item in value.items():
-            result[key], item_truncated = _compact_context_value(
-                item, max_items, max_text_chars
-            )
-            truncated = truncated or item_truncated
-        return result, truncated
-    return value, False
-
-
-def _compact_chat_context(context):
-    for max_items, max_text_chars in (
-        (8, 256),
-        (4, 160),
-        (2, 96),
-        (1, 48),
-        (1, 24),
-    ):
-        compacted, truncated = _compact_context_value(
-            context, max_items, max_text_chars
-        )
-        if truncated:
-            compacted["_context_truncated"] = True
-        encoded = json.dumps(compacted, ensure_ascii=True, separators=(",", ":"))
-        if len(encoded) <= _MAX_CHAT_CONTEXT_CHARS:
-            return encoded
-    raise RuntimeError("Cluster observations exceed the chat context size limit")
-
-
 def answer_chat(messages, context, base_url, model):
     resolved_base_url = validate_chat_config(base_url, model)
     if not messages or messages[-1]["role"] != "user":
@@ -225,21 +171,17 @@ def answer_chat(messages, context, base_url, model):
         "insufficient, say what is missing."
     )
     chat_messages = [{"role": "system", "content": system_message}]
-    history = messages[:-1]
-    chat_messages.extend(
-        {
-            "role": message["role"],
-            "content": message["content"][-_MAX_CHAT_HISTORY_CHARS:],
-        }
-        for message in history[-_MAX_CHAT_HISTORY_MESSAGES:]
-    )
+    chat_messages.extend(messages[:-1])
     latest = messages[-1]["content"]
     chat_messages.append(
         {
             "role": "user",
             "content": (
                 "Question:\n%s\n\nCurrent cluster observations (JSON):\n%s"
-                % (latest, _compact_chat_context(context))
+                % (
+                    latest,
+                    json.dumps(context, ensure_ascii=True, separators=(",", ":")),
+                )
             ),
         }
     )
@@ -249,7 +191,7 @@ def answer_chat(messages, context, base_url, model):
             "model": model,
             "stream": False,
             "messages": chat_messages,
-            "options": {"temperature": 0.2, "num_predict": 300, "num_ctx": 4096},
+            "options": {"temperature": 0.2, "num_predict": 500},
         },
         {},
         90,
