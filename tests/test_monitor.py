@@ -220,6 +220,55 @@ class DashboardHttpTests(unittest.TestCase):
             urlopen(request, timeout=2)
         self.assertEqual(error.exception.code, 503)
 
+    @patch(
+        "monitor.receiver.collect_chat_context",
+        return_value={"prometheus": {"queries": {}}, "kubernetes": {}},
+    )
+    @patch(
+        "monitor.receiver.answer_chat",
+        side_effect=RuntimeError("Ollama returned HTTP 400: context limit exceeded"),
+    )
+    def test_chat_error_includes_provider_detail(self, answer, collect_context):
+        handler = make_handler(
+            "none",
+            "",
+            "",
+            "",
+            "",
+            "",
+            self.store,
+            True,
+            "http://ollama.local:11434",
+            "model",
+            "http://prometheus.local:9090",
+            True,
+        )
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = "http://127.0.0.1:%d" % self.server.server_port
+        request = Request(
+            self.base_url + "/api/v1/chat",
+            data=json.dumps(
+                {"messages": [{"role": "user", "content": "What failed?"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        with self.assertRaises(HTTPError) as error:
+            urlopen(request, timeout=2)
+
+        self.assertEqual(error.exception.code, 502)
+        body = json.loads(error.exception.read().decode("utf-8"))
+        self.assertEqual(body["error"], "chat_unavailable")
+        self.assertIn("context limit exceeded", body["message"])
+        answer.assert_called_once()
+        collect_context.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

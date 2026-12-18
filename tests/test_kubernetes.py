@@ -126,6 +126,42 @@ class KubernetesContextTests(unittest.TestCase):
                 ssl.CERT_REQUIRED,
             )
 
+    def test_event_list_uses_known_resource_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token_file = Path(directory) / "token"
+            ca_file = Path(directory) / "ca.crt"
+            token_file.write_text("test-token", encoding="utf-8")
+            responses = [
+                json.dumps(
+                    {"metadata": {"resourceVersion": "42"}, "items": []}
+                ).encode("utf-8"),
+                json.dumps(
+                    {"metadata": {"resourceVersion": "43"}, "items": []}
+                ).encode("utf-8"),
+            ]
+
+            with patch("monitor.kubernetes.urlopen") as urlopen_mock, patch(
+                "monitor.kubernetes.ssl.create_default_context",
+                return_value=ssl.create_default_context(),
+            ):
+                urlopen_mock.return_value.__enter__.return_value.read.side_effect = (
+                    responses
+                )
+                api = KubernetesApi(
+                    "https://kubernetes.default.svc",
+                    str(token_file),
+                    str(ca_file),
+                )
+                api.list("/api/v1/pods")
+                api.list("/api/v1/events")
+
+            event_request = urlopen_mock.call_args_list[1].args[0]
+            self.assertEqual(
+                event_request.full_url,
+                "https://kubernetes.default.svc/api/v1/events"
+                "?limit=30&resourceVersion=42",
+            )
+
     def test_kubernetes_client_rejects_plain_http(self):
         with self.assertRaisesRegex(ValueError, "must use HTTPS"):
             KubernetesApi("http://kubernetes.default.svc")
